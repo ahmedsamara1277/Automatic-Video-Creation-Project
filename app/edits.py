@@ -17,6 +17,7 @@ import tempfile
 import wave
 from pathlib import Path
 
+from . import OperationCancelled
 from .render import IMAGE_EXTS, VIDEO_EXTS, build_motion_filter, probe_media
 from .voice import _srt_time
 
@@ -218,7 +219,7 @@ def find_existing_srt(video: Path) -> Path | None:
 
 
 def auto_generate_srt(video: Path, out_srt: Path, ffmpeg: str,
-                      model_size: str = "small", progress=None) -> Path:
+                      model_size: str = "small", progress=None, cancel_event=None) -> Path:
     """توليد ترجمة SRT تلقائياً من صوت الفيديو (faster-whisper محلياً ومجاناً).
     أول مرة فقط: يُنزَّل نموذج التعرف على الكلام (~150MB لمقاس small).
     """
@@ -242,6 +243,8 @@ def auto_generate_srt(video: Path, out_srt: Path, ffmpeg: str,
     out_srt.parent.mkdir(parents=True, exist_ok=True)
     lines = []
     for i, seg in enumerate(segments, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled("cancelled during transcription")
         text = (seg.text or "").strip()
         if not text:
             continue

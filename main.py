@@ -8,10 +8,14 @@
 مفاتيح Pexels/Pixabay اختيارية لجودة أعلى: export PEXELS_API_KEY="..."
 """
 
+import threading
+import time
 import traceback
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+
+from app import OperationCancelled
 
 ROOT = Path(__file__).resolve().parent
 
@@ -23,6 +27,64 @@ VOICES = [
     "ar-EG-ShakirNeural",
     "ar-SA-HamedNeural",
 ]
+
+
+STAGE_NAMES = ["🔍 بحث", "📝 سكريبت", "🖼️ وسائط", "🎙️ صوت", "🎬 مونتاج", "✅ تصدير"]
+
+_STAGE_HINTS = [
+    ("المونتاج", 4),
+    ("جارٍ جمع الصور", 2),
+    ("جارٍ تفريغ", 3),
+    ("🎙️", 3),
+    ("💬", 3),
+    ("📝", 1),
+    ("📚", 0),
+    ("📰", 0),
+    ("استخراج مادة الفيديو المرجعي", 0),
+]
+
+
+def stage_from_message(msg: str):
+    """تحديد رقم المرحلة من نص رسالة التقدم (أو None)."""
+    for key, idx in _STAGE_HINTS:
+        if key in msg:
+            return idx
+    return None
+
+
+class TimelineBar(ttk.Frame):
+    """شريط مراحل مرئي: ○ لم تبدأ / ⏳ جارية / ✅ انتهت."""
+
+    ICONS = {"pending": "○", "current": "⏳", "done": "✅"}
+    COLORS = {"pending": "#999999", "current": "#0a58ca", "done": "#1a7f37"}
+
+    def __init__(self, master, stage_names=None, **kw):
+        super().__init__(master, **kw)
+        self.names = list(stage_names or STAGE_NAMES)
+        self.states = ["pending"] * len(self.names)
+        self.labels = []
+        for name in self.names:
+            lbl = ttk.Label(self, font=("Arial", 10, "bold"))
+            lbl.pack(side="right", padx=8)
+            self.labels.append(lbl)
+        self.refresh()
+
+    def mark_current(self, idx: int):
+        for i in range(len(self.names)):
+            self.states[i] = "done" if i < idx else ("current" if i == idx else "pending")
+        self.refresh()
+
+    def all_done(self):
+        self.states = ["done"] * len(self.names)
+        self.refresh()
+
+    def reset(self):
+        self.states = ["pending"] * len(self.names)
+        self.refresh()
+
+    def refresh(self):
+        for lbl, name, st in zip(self.labels, self.names, self.states):
+            lbl.config(text=f"{self.ICONS[st]} {name}", foreground=self.COLORS[st])
 
 
 class App:
@@ -39,6 +101,9 @@ class App:
         self.mode = tk.StringVar(value="وثائقي (شخصيات ومواضيع)")
         self.output = tk.StringVar(value=str(ROOT / "projects"))
         self.status = tk.StringVar(value="جاهز — اكتب الموضوع ثم اضغط إنتاج الفيديو")
+        self.cancel_event = None
+        self._t0 = None
+        self.last_cancelled_project = None
         self._build()
 
     def _build(self):
@@ -92,6 +157,12 @@ class App:
         self.go_media.pack(side="right", fill="x", expand=True, ipady=8)
         ttk.Button(btns, text="✂️ تعديل فيديو جاهز", command=self.open_editor).pack(side="right", fill="x", expand=True, ipady=8, padx=(8, 0))
         ttk.Button(btns, text="🧩 تركيب من ملفاتي", command=self.open_composer).pack(side="right", fill="x", expand=True, ipady=8)
+        self.cancel_btn = ttk.Button(btns, text="⏹ إيقاف", command=self.cancel_run, state="disabled")
+        self.cancel_btn.pack(side="left", ipady=8)
+
+        ttk.Label(frame, text="مخطط المراحل:").pack(anchor="e", pady=(8, 0))
+        self.timeline = TimelineBar(frame)
+        self.timeline.pack(fill="x", pady=(2, 6))
 
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
         self.progress.pack(fill="x", pady=(0, 8))
@@ -115,11 +186,28 @@ class App:
     def open_composer(self):
         ComposeWindow(self.root, self.output.get())
 
-    def log_line(self, msg: str):
+    def log_line(self, msg: str, timestamped: bool = False):
+        prefix = ""
+        if timestamped and self._t0 is not None:
+            elapsed = max(0, int(time.time() - self._t0))
+            prefix = f"[{elapsed // 60:02d}:{elapsed % 60:02d}] "
         self.log.config(state="normal")
-        self.log.insert("end", f"{msg}\n")
+        self.log.insert("end", f"{prefix}{msg}\n")
         self.log.see("end")
         self.log.config(state="disabled")
+
+    def on_progress(self, msg: str):
+        self.log_line(msg, timestamped=True)
+        idx = stage_from_message(msg)
+        if idx is not None:
+            self.timeline.mark_current(idx)
+        self.status.set(msg)
+
+    def cancel_run(self):
+        if self.cancel_event is not None:
+            self.cancel_event.set()
+            self.cancel_btn.config(state="disabled")
+            self.status.set("جارٍ إيقاف العملية عند أول نقطة آمنة...")
 
     def start(self, media_only: bool):
         from app.pipeline import create_video
@@ -139,11 +227,25 @@ class App:
 
         self.go.config(state="disabled")
         self.go_media.config(state="disabled")
+        self.cancel_btn.config(state="normal")
+        self.timeline.reset()
         self.progress.start(12)
+        self._t0 = time.time()
         self.status.set("جارٍ تنفيذ مراحل الإنتاج... قد يستغرق عدة دقائق.")
 
+        self.cancel_event = threading.Event()
+        resume_dir = None
+        if self.last_cancelled_project is not None:
+            from app.pipeline import _slug
+            if Path(self.last_cancelled_project).name.startswith(f"{_slug(topic)}_"):
+                if messagebox.askyesno(
+                        "استئناف؟",
+                        "يوجد عمل سابق متوقف على نفس الموضوع.\n"
+                        "هل تريد استئنافه (استخدام السكريبت والوسائط والصوت الذي جُمع بالفعل)؟"):
+                    resume_dir = Path(self.last_cancelled_project)
+
         def report(msg: str):
-            self.root.after(0, lambda m=msg: self.log_line(m))
+            self.root.after(0, lambda m=msg: self.on_progress(m))
 
         def worker():
             try:
@@ -158,19 +260,21 @@ class App:
                     media_only=media_only,
                     mode=mode,
                     progress=report,
+                    cancel_event=self.cancel_event,
+                    resume_dir=resume_dir,
                 )
                 self.root.after(0, lambda r=result: self.done(r, media_only))
+            except OperationCancelled:
+                self.root.after(0, self.cancelled)
             except Exception as e:
                 detail = traceback.format_exc()
                 self.root.after(0, lambda err=str(e), det=detail: self.fail(err, det))
 
-        import threading
         threading.Thread(target=worker, daemon=True).start()
 
     def done(self, result, media_only: bool):
-        self.progress.stop()
-        self.go.config(state="normal")
-        self.go_media.config(state="normal")
+        self._reset_buttons()
+        self.timeline.all_done()
         if media_only:
             self.status.set(f"اكتمل جمع الوسائط: {result}")
             messagebox.showinfo("اكتمل", f"تم جمع الوسائط في مجلد المشروع:\n{result}")
@@ -179,11 +283,26 @@ class App:
             messagebox.showinfo("اكتمل", f"تم إنتاج الفيديو:\n{result}")
 
     def fail(self, msg: str, detail: str):
+        self._reset_buttons()
+        self.status.set("تعذّر إكمال العملية: " + msg)
+        messagebox.showerror("خطأ", msg + "\n\n" + detail[-2500:])
+
+    def _reset_buttons(self):
         self.progress.stop()
         self.go.config(state="normal")
         self.go_media.config(state="normal")
-        self.status.set("تعذّر إكمال العملية: " + msg)
-        messagebox.showerror("خطأ", msg + "\n\n" + detail[-2500:])
+        self.cancel_btn.config(state="disabled")
+
+    def cancelled(self):
+        self._reset_buttons()
+        from app.pipeline import create_video
+        self.last_cancelled_project = getattr(create_video, "last_project", None)
+        self.status.set("تم الإيقاف — اضغط إنتاج الفيديو بنفس الموضوع للاستئناف.")
+        messagebox.showinfo(
+            "تم الإيقاف",
+            "أُوقفت العملية عند نقطة آمنة.\n"
+            "للاستئناف: اكتب نفس الموضوع واضغط إنتاج الفيديو، وسيُقترح عليك الاستئناف.\n"
+            "أو اكتب موضوعاً آخر للبدء من جديد.")
 
 
 
@@ -267,10 +386,23 @@ class EditorWindow:
 
         self.run_btn = ttk.Button(frame, text="تنفيذ التعديل", command=self.run)
         self.run_btn.pack(fill="x", ipady=8, pady=10)
+        self.cancel_btn = ttk.Button(frame, text="⏹ إيقاف", command=self.cancel_run, state="disabled")
+        self.cancel_btn.pack(fill="x", ipady=6)
         self.status = tk.StringVar(value="جاهز")
         ttk.Label(frame, textvariable=self.status, wraplength=680).pack(anchor="e")
 
         self.toggle_fields()
+
+    def on_cancelled(self):
+        self.run_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
+        self.status.set("تم الإيقاف.")
+
+    def cancel_run(self):
+        if getattr(self, "cancel_event", None) is not None:
+            self.cancel_event.set()
+            self.cancel_btn.config(state="disabled")
+            self.status.set("جارٍ الإيقاف...")
 
     def pick_video(self):
         p = filedialog.askopenfilename(filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm"), ("All", "*.*")])
@@ -304,6 +436,8 @@ class EditorWindow:
         op = self.op.get()
         out_path = video.with_name(video.stem + "_edited.mp4")
         self.run_btn.config(state="disabled")
+        self.cancel_btn.config(state="normal")
+        self.cancel_event = threading.Event()
         self.status.set("جارٍ التنفيذ...")
 
         def worker():
@@ -321,14 +455,19 @@ class EditorWindow:
                         srt = self.edits.extract_embedded_subs(video, tmp_dir / "extracted.srt", ffprobe, ffmpeg)
                         if srt is not None:
                             self.win.after(0, lambda: self.status.set("تم استخراج الترجمة المدمجة من الفيديو"))
+                    if self.cancel_event.is_set():
+                        raise OperationCancelled("cancelled")
                     if srt is None:
                         speed_map = {"سريع جداً (tiny)": "tiny", "متوازن (base)": "base", "دقيق (small)": "small"}
                         srt = self.edits.auto_generate_srt(
                             video, tmp_dir / "auto.srt", ffmpeg,
                             model_size=speed_map.get(self.caption_speed.get(), "base"),
+                            cancel_event=self.cancel_event,
                             progress=lambda m: self.win.after(0, lambda msg=m: self.status.set(msg)),
                         )
                         self.win.after(0, lambda: self.status.set("تم توليد الترجمة تلقائياً من صوت الفيديو"))
+                    if self.cancel_event.is_set():
+                        raise OperationCancelled("cancelled")
                     result = self.edits.burn_subtitles(
                         video, srt, out_path, ffmpeg,
                         size_scale=self.edits.SUB_SIZE_SCALES.get(self.sub_size.get(), 0.05),
@@ -347,6 +486,8 @@ class EditorWindow:
                     repl = Path(self.repl_path.get().strip())
                     result = self.edits.append_clip(video, repl, out_path, ffmpeg, ffprobe, tmp_dir)
                 self.win.after(0, lambda r=result: self.done(r))
+            except OperationCancelled:
+                self.win.after(0, self.on_cancelled)
             except Exception as e:
                 self.win.after(0, lambda err=str(e): self.fail(err))
 
@@ -355,11 +496,13 @@ class EditorWindow:
 
     def done(self, result):
         self.run_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
         self.status.set(f"اكتمل: {result}")
         messagebox.showinfo("اكتمل", f"تم حفظ الفيديو المعدّل:\n{result}")
 
     def fail(self, msg):
         self.run_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
         self.status.set("تعذّر التنفيذ: " + msg)
         messagebox.showerror("خطأ", msg)
 
@@ -424,8 +567,30 @@ class ComposeWindow:
 
         self.go_btn = ttk.Button(frame, text="🎬 تركيب الفيديو", command=self.run)
         self.go_btn.pack(fill="x", ipady=8, pady=10)
+        self.cancel_btn = ttk.Button(frame, text="⏹ إيقاف", command=self.cancel_run, state="disabled")
+        self.cancel_btn.pack(fill="x", ipady=6)
+        ttk.Label(frame, text="مخطط المراحل:").pack(anchor="e", pady=(8, 0))
+        self.timeline = TimelineBar(frame)
+        self.timeline.pack(fill="x", pady=(2, 4))
         self.status = tk.StringVar(value="املأ ما تملكه فقط واترك الباقي فارغاً — سيُولَّد تلقائياً")
         ttk.Label(frame, textvariable=self.status, wraplength=700).pack(anchor="e")
+
+    def on_cancelled(self):
+        self.go_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
+        self.status.set("تم الإيقاف — شغّل التركيب مرة أخرى بنفس العنوان للاستئناف.")
+
+    def on_progress(self, msg: str):
+        self.status.set(msg)
+        idx = stage_from_message(msg)
+        if idx is not None:
+            self.timeline.mark_current(idx)
+
+    def cancel_run(self):
+        if getattr(self, "cancel_event", None) is not None:
+            self.cancel_event.set()
+            self.cancel_btn.config(state="disabled")
+            self.status.set("جارٍ الإيقاف عند أول نقطة آمنة...")
 
     def load_script_file(self):
         p = filedialog.askopenfilename(filetypes=[("Text", "*.txt *.md"), ("All", "*.*")])
@@ -471,10 +636,13 @@ class ComposeWindow:
                 return
 
         self.go_btn.config(state="disabled")
+        self.cancel_btn.config(state="normal")
+        self.timeline.reset()
+        self.cancel_event = threading.Event()
         self.status.set("جارٍ التركيب... قد يستغرق عدة دقائق.")
 
         def report(msg: str):
-            self.win.after(0, lambda m=msg: self.status.set(m))
+            self.win.after(0, lambda m=msg: self.on_progress(m))
 
         def worker():
             try:
@@ -487,9 +655,12 @@ class ComposeWindow:
                     script_text=script_text,
                     audio_path=audio,
                     media_dir_src=media_dir,
+                    cancel_event=self.cancel_event,
                     progress=report,
                 )
                 self.win.after(0, lambda r=result: self.done(r))
+            except OperationCancelled:
+                self.win.after(0, self.on_cancelled)
             except Exception as e:
                 self.win.after(0, lambda err=str(e): self.fail(err))
 
@@ -498,11 +669,14 @@ class ComposeWindow:
 
     def done(self, result):
         self.go_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
+        self.timeline.all_done()
         self.status.set(f"اكتمل: {result}")
         messagebox.showinfo("اكتمل", f"تم إنتاج الفيديو:\n{result}")
 
     def fail(self, msg):
         self.go_btn.config(state="normal")
+        self.cancel_btn.config(state="disabled")
         self.status.set("تعذّر التنفيذ: " + msg)
         messagebox.showerror("خطأ", msg)
 

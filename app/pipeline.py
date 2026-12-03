@@ -7,12 +7,13 @@
 مع دعم وضع "جمع الوسائط فقط" وإعادة استخدام سكريبت موجود (بعد تعديله يدوياً).
 """
 
+import json
 import re
 import shutil
 import time
 from pathlib import Path
 
-from . import media, news, reference, render, research, script_gen, voice
+from . import OperationCancelled, media, news, reference, render, research, script_gen, voice
 
 RATIOS = {
     "16:9": (1920, 1080),
@@ -32,7 +33,8 @@ def create_video(topic: str, source_urls: list[str] | None = None,
                  fps: int = 30, media_only: bool = False, mode: str = "documentary",
                  music_path: Path | None = None, progress=None,
                  script_text: str | None = None, audio_path: Path | None = None,
-                 media_dir_src: Path | None = None) -> Path:
+                 media_dir_src: Path | None = None,
+                 cancel_event=None, resume_dir: Path | None = None) -> Path:
     """تنفيذ خط الإنتاج كاملاً وإرجاع مسار ملف الفيديو النهائي.
 
 mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خبر عاجل سريع)
@@ -51,6 +53,14 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
     storyboard: dict | None = None
 
     project_dir = (output_root or Path.cwd()) / f"{_slug(topic)}_{time.strftime('%Y%m%d_%H%M%S')}"
+    if resume_dir is not None and resume_dir.exists():
+        project_dir = resume_dir
+    create_video.last_project = project_dir
+
+    def _check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled("cancelled")
+
     project_dir.mkdir(parents=True, exist_ok=True)
     report(f"📁 مجلد المشروع: {project_dir}")
 
@@ -62,6 +72,7 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         mode = "documentary"
         report("📝 سيتم استخدام السكريبت المرفق كما هو (بدون بحث أو توليد).")
 
+    _check_cancel()
     # 1) المادة المصدرية حسب النمط (وثائقي / خبر / مرجعي) — كل المصادر مجانية
     if mode == "news":
         report("📰 جاري جمع أحدث الأخبار عن الموضوع (Google News RSS)...")
@@ -92,7 +103,17 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         if doc:
             report(f"✅ المصدر الموثق: {doc.get('title', topic)}")
 
+    _check_cancel()
     # 2) السكريبت والمخطط (إعادة استخدام إن وُجد سكريبت معدّل يدوياً أو مرفق من المستخدم)
+    sb_path = project_dir / "storyboard.json"
+    if sb_path.exists():
+        try:
+            loaded = json.loads(sb_path.read_text(encoding="utf-8"))
+            if loaded and loaded.get("scenes"):
+                storyboard = loaded
+                report("\u267b\ufe0f \u0627\u0633\u062a\u0626\u0646\u0627\u0641: \u0627\u0633\u062a\u062e\u062f\u0627\u0645 \u0627\u0644\u0645\u062e\u0637\u0637 \u0627\u0644\u0645\u062d\u0641\u0648\u0638 (storyboard.json).")
+        except Exception:
+            pass
     has_existing_script = script_path.exists() and script_path.stat().st_size > 100
     if has_existing_script:
         report("📝 تم العثور على سكريبت موجود — سيتم استخدامه كما هو (عدّله إن أردت ثم أعد التشغيل).")
@@ -104,6 +125,7 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         script_gen.save_project_files(storyboard, project_dir)
         report(f"✅ السكريبت جاهز: {len(storyboard['scenes'])} مشاهد (~{storyboard['target_duration_sec'] // 60} دقيقة)")
 
+    _check_cancel()
     # 3) جمع الوسائط (من مجلد المستخدم إن وُجد — وإلا التنزيل من المصادر المجانية)
     media_dir = project_dir / "Media"
     if media_dir_src is not None:
@@ -121,18 +143,25 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
             raise RuntimeError("مجلد الوسائط المرفق لا يحتوي صوراً أو مقاطع فيديو صالحة (jpg/png/mp4/mov/webm).")
         report(f"✅ تم نسخ {len(files)} ملفاً من ملفاتك إلى مجلد Media")
     else:
-        report("🖼️ جارٍ جمع الصور والمقاطع المناسبة من المصادر المجانية...")
-        files = media.collect_for_scenes(storyboard, media_dir, per_scene=6,
-                                         video_ratio=0.15,
-                                         progress=lambda m: report(f"   🖼️ {m}"))
-        if mode == "news" and articles:
-            news_imgs = news.collect_article_images(articles, media_dir)
-            files = news_imgs + files
-            report(f"   📰 أُضيفت {len(news_imgs)} صورة من المقالات الإخبارية (راجع Media/ATTRIBUTION.txt)")
-        report(f"✅ تم تنزيل {len(files)} أصلاً بصرياً في مجلد Media")
+        pre = [q for q in media_dir.rglob("*") if q.is_file() and q.suffix.lower()
+               in (render.IMAGE_EXTS | render.VIDEO_EXTS)] if media_dir.exists() else []
+        if storyboard is not None and len(pre) >= max(6, 3 * len(storyboard["scenes"])):
+            files = list(pre)
+            report(f"♻️ استئناف: استخدام {len(files)} ملفاً بصرياً مُجمَّعاً سابقاً.")
+        else:
+            report("🖼️ جارٍ جمع الصور والمقاطع المناسبة من المصادر المجانية...")
+            files = media.collect_for_scenes(storyboard, media_dir, per_scene=6,
+                                             video_ratio=0.15,
+                                             progress=lambda m: report(f"   🖼️ {m}"))
+            if mode == "news" and articles:
+                news_imgs = news.collect_article_images(articles, media_dir)
+                files = news_imgs + files
+                report(f"   📰 أُضيفت {len(news_imgs)} صورة من المقالات الإخبارية (راجع Media/ATTRIBUTION.txt)")
+            report(f"✅ تم تنزيل {len(files)} أصلاً بصرياً في مجلد Media")
     if media_only:
         return project_dir
 
+    _check_cancel()
     # 4) الفرز والتحقق من الأصول
     ffmpeg = render.resolve_binary("ffmpeg", project_dir)
     ffprobe = render.resolve_binary("ffprobe", project_dir)
@@ -159,6 +188,7 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         raise RuntimeError("لا توجد أصول بصرية صالحة للإنتاج. تحقق من الاتصال أو أضف ملفات يدوياً إلى مجلد Media.")
     report(f"✅ اعتُمد {len(accepted)} أصلاً بصرياً")
 
+    _check_cancel()
     # 5) التعليق الصوتي والترجمة (ملف صوتي مرفق يتخطى التوليد)
     narration = script_path.read_text(encoding="utf-8", errors="ignore") if script_path.exists() \
         else "\n\n".join(s["narration"] for s in storyboard["scenes"])
@@ -179,10 +209,17 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
             from .edits import auto_generate_srt
             report("💬 جارٍ توليد الترجمة من الصوت المرفق (نموذج base الأسرع)...")
             srt_path = auto_generate_srt(audio_path, tmp_dir / "voice.srt", ffmpeg,
-                                         model_size="base",
+                                         model_size="base", cancel_event=cancel_event,
                                          progress=lambda m: report(f"   💬 {m}"))
         except Exception as e:
+            if isinstance(e, OperationCancelled):
+                raise
             report(f"⚠️ تعذّر توليد الترجمة ({e}) — سيكتمل الفيديو بدون ترجمة.")
+    elif (tmp_dir / "voice.wav").exists() and (tmp_dir / "voice.srt").exists():
+        voice_wav = tmp_dir / "voice.wav"
+        srt_path = tmp_dir / "voice.srt"
+        total_sec = voice._probe_duration(ffprobe, voice_wav)
+        report(f"♻️ استئناف: استخدام التعليق الصوتي المُولَّد سابقاً ({total_sec:.0f} ثانية).")
     else:
         report("🎙️ جارٍ توليد التعليق الصوتي والترجمة...")
         voice_wav, srt_path, total_sec, _ = voice.generate_voiceover(
@@ -191,6 +228,7 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         )
         report(f"✅ مدة التعليق الصوتي: {total_sec:.0f} ثانية")
 
+    _check_cancel()
     # 6) المونتاج والتصدير
     report("🎬 جاري المونتاج (حركة + دمج + صوت)...")
     base = tmp_dir / "base_video.mp4"
@@ -202,5 +240,4 @@ mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خب�
         srt_path.replace(out_mp4.with_suffix(".srt"))
     report(f"🎉 اكتمل الفيديو: {out_mp4}")
 
-    create_video.last_project = project_dir
     return out_mp4
