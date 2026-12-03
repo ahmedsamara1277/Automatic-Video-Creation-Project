@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from .render import IMAGE_EXTS, VIDEO_EXTS, build_motion_filter, probe_media
+from .voice import _srt_time
 
 
 class EditError(RuntimeError):
@@ -193,6 +194,53 @@ def trim_video(video: Path, start: float, end: float, out_path: Path,
     """قص الفيديو ليقتصر على الفترة [start, end)."""
     info = video_info(ffprobe, video)
     return cut_segment(video, start, end, out_path, ffmpeg, info["width"], info["height"], info["fps"])
+
+
+def find_existing_srt(video: Path) -> Path | None:
+    """البحث عن ملف ترجمة جاهز بجانب الفيديو (من مشروع سابق مثلاً)."""
+    candidates = [video.with_suffix(".srt"), video.parent / (video.stem + ".srt")]
+    candidates += sorted(video.parent.glob("*.srt"))
+    if video.parent.name == "final_render":
+        candidates += sorted(video.parent.parent.glob("**/*.srt"))
+    for c in candidates:
+        if c.is_file() and c.stat().st_size > 0:
+            return c
+    return None
+
+
+def auto_generate_srt(video: Path, out_srt: Path, ffmpeg: str,
+                      model_size: str = "small", progress=None) -> Path:
+    """توليد ترجمة SRT تلقائياً من صوت الفيديو (faster-whisper محلياً ومجاناً).
+    أول مرة فقط: يُنزَّل نموذج التعرف على الكلام (~150MB لمقاس small).
+    """
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        raise EditError("مكتبة الترجمة التلقائية غير مثبتة. شغّل: pip3 install faster-whisper")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="srtgen_"))
+    audio = tmp_dir / "audio.wav"
+    run_ffmpeg(ffmpeg, ["-i", str(video), "-vn", "-ac", "1", "-ar", "16000", str(audio)])
+
+    if progress:
+        progress(f"جاري تحميل نموذج التعرف على الكلام ({model_size})...")
+    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    if progress:
+        progress("جاري تفريغ صوت الفيديو نصياً (قد يستغرق بضع دقائق)...")
+    segments, _info = model.transcribe(str(audio), vad_filter=True)
+
+    out_srt.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for i, seg in enumerate(segments, 1):
+        text = (seg.text or "").strip()
+        if not text:
+            continue
+        lines.append(f"{i}\n{_srt_time(seg.start)} --> {_srt_time(seg.end)}\n{text}\n")
+    if not lines:
+        raise EditError("لم يتمكن النموذج من التعرف على أي كلام في الفيديو.")
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    return out_srt
 
 
 def extract_embedded_subs(video: Path, out_srt: Path, ffprobe: str, ffmpeg: str) -> Path | None:

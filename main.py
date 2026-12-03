@@ -291,9 +291,19 @@ class EditorWindow:
                 if op == self.OPS[0]:
                     srt = Path(self.srt_path.get().strip()) if self.srt_path.get().strip() else None
                     if srt is None:
+                        srt = self.edits.find_existing_srt(video)
+                        if srt is not None:
+                            self.win.after(0, lambda s=srt: self.status.set(f"تم العثور على ملف ترجمة جاهز: {s.name}"))
+                    if srt is None:
                         srt = self.edits.extract_embedded_subs(video, tmp_dir / "extracted.srt", ffprobe, ffmpeg)
-                        if srt is None:
-                            raise self.edits.EditError("لا يوجد ملف SRT ولا ترجمة مدمجة داخل الفيديو.")
+                        if srt is not None:
+                            self.win.after(0, lambda: self.status.set("تم استخراج الترجمة المدمجة من الفيديو"))
+                    if srt is None:
+                        srt = self.edits.auto_generate_srt(
+                            video, tmp_dir / "auto.srt", ffmpeg,
+                            progress=lambda m: self.win.after(0, lambda msg=m: self.status.set(msg)),
+                        )
+                        self.win.after(0, lambda: self.status.set("تم توليد الترجمة تلقائياً من صوت الفيديو"))
                     result = self.edits.burn_subtitles(video, srt, out_path, ffmpeg)
                 elif op == self.OPS[1]:
                     start = self.edits.parse_time(self.start_time.get())
