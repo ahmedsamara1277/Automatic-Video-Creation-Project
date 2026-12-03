@@ -491,7 +491,6 @@ class EditorWindow:
             except Exception as e:
                 self.win.after(0, lambda err=str(e): self.fail(err))
 
-        import threading
         threading.Thread(target=worker, daemon=True).start()
 
     def done(self, result):
@@ -664,7 +663,6 @@ class ComposeWindow:
             except Exception as e:
                 self.win.after(0, lambda err=str(e): self.fail(err))
 
-        import threading
         threading.Thread(target=worker, daemon=True).start()
 
     def done(self, result):
