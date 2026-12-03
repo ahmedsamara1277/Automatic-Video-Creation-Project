@@ -29,6 +29,9 @@ def resolve_binary(name: str, project_dir: Path | None = None) -> str:
     if project_dir:
         candidates.append(project_dir / name)
         candidates.append(project_dir / (name + ".exe"))
+    tool_root = Path(__file__).resolve().parent.parent
+    candidates.append(tool_root / name)
+    candidates.append(tool_root / (name + ".exe"))
     for cand in candidates:
         if cand.is_file():
             return str(cand)
