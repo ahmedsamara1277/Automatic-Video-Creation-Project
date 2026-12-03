@@ -16,6 +16,8 @@
 
 ## التشغيل السريع (Mac)
 
+> 📖 **دليل تفصيلي خطوة بخطوة مع حلول المشكلات:** [USAGE.md](USAGE.md)
+
 ```bash
 cd Automatic-Video-Creation-Project
 pip3 install -r requirements.txt
