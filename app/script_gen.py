@@ -83,7 +83,7 @@ def build_storyboard(topic: str, research: dict | None, duration_min: int = 3,
     if not body:
         body = f"{topic}."
 
-    sentences = [s.strip() for s in SENT_SPLIT.split(body) if len(s.split()) > 4]
+    sentences = [s.strip() for s in SENT_SPLIT.split(body) if len(s.split()) >= 3]
     words_per_scene = max(28, round(target_sec * 2.6 / n_scenes))
 
     # تفكيك الجمل الطويلة جداً (نصوص بلا ترقيم نهائي) إلى نوافذ كلمات
@@ -95,7 +95,7 @@ def build_storyboard(topic: str, research: dict | None, duration_min: int = 3,
             continue
         for i in range(0, len(words), words_per_scene):
             part = " ".join(words[i:i + words_per_scene])
-            if len(part.split()) > 4:
+            if len(part.split()) >= 3:
                 exploded.append(part)
     sentences = exploded
 
@@ -133,6 +133,77 @@ def build_storyboard(topic: str, research: dict | None, duration_min: int = 3,
         "total_scenes": len(scenes),
         "scenes": scenes,
     }
+
+
+def extract_entity_phrases(text: str, max_phrases: int = 8) -> list[str]:
+    """أسماء وأعلام مذكورة في النص (كلمات تبدأ بحرف كبير) لتحسين بحث الوسائط."""
+    pattern = re.compile(r"\b(?:[A-Z][a-zA-Z]+(?:[-'][a-zA-Z]+)?\s){1,2}[A-Z][a-zA-Z]+\b")
+    phrases = []
+    for m in pattern.finditer(text):
+        phrase = m.group(0).strip()
+        if len(phrase.split()) >= 2 and phrase.lower() not in [p.lower() for p in phrases]:
+            phrases.append(phrase)
+        if len(phrases) >= max_phrases:
+            break
+    return phrases
+
+
+def build_news_storyboard(topic: str, brief: str, articles: list[dict],
+                          duration_min: int = 2) -> dict:
+    """مخطط خبري سريع: خطّاف → ماذا حدث → التفاصيل → السياق → الخاتمة."""
+    body = clean_narration(brief)
+    sentences = [s.strip() for s in SENT_SPLIT.split(body) if len(s.split()) >= 3]
+    words_per_scene = max(30, round(duration_min * 60 * 2.7 / 5))
+
+    hook = f"Breaking developments in {topic}. {sentences[0] if sentences else ''}".strip()
+    rest = sentences[1:]
+
+    chunks: list[list[str]] = [[hook]]
+    cur: list[str] = []
+    cur_words = 0
+    for s in rest:
+        cur.append(s)
+        cur_words += len(s.split())
+        if cur_words >= words_per_scene and len(chunks) < 4:
+            chunks.append(cur)
+            cur, cur_words = [], 0
+    if cur:
+        chunks.append(cur)
+    chunks.append([f"Stay tuned as the story of {topic} continues to develop."])
+
+    entities = extract_entity_phrases(" ".join(articles[0]["snippet"] for a in articles[:1]) if articles else body)
+    scenes = []
+    for i, chunk in enumerate(chunks, 1):
+        narration = " ".join(chunk)
+        keywords = [topic] + entities[:3] + [kw for kw in top_keywords(narration, 3)
+                                              if not any(kw in k.lower() for k in [topic] + entities[:3])]
+        scenes.append({"scene_id": i, "narration": narration, "keywords": keywords[:6]})
+
+    return {
+        "project_name": re.sub(r"[^\w\- ]+", "", topic).strip().replace(" ", "_") or "news_video",
+        "topic": topic,
+        "mode": "news",
+        "research_url": "",
+        "sources": [a["link"] for a in articles[:6]],
+        "target_duration_sec": duration_min * 60,
+        "total_scenes": len(scenes),
+        "scenes": scenes,
+    }
+
+
+def build_reference_storyboard(topic: str, reference_text: str, instructions: str = "",
+                               duration_min: int = 3) -> dict:
+    """مخطط من مادة فيديو مرجعي: أول جملة عنوان جاذب ثم إعادة سرد احترافية."""
+    body = clean_narration(f"{instructions} {reference_text}".strip() if instructions else reference_text)
+    if not body:
+        body = f"{topic}."
+    doc = {"extract": body, "url": "", "sources": []}
+    storyboard = build_storyboard(topic, doc, duration_min, "")
+    storyboard["mode"] = "reference"
+    if storyboard["scenes"]:
+        first = storyboard["scenes"][0]["narration"]
+        storyboard["scenes"][0]["narration"] = f"{first}"
+    return storyboard
 
 
 def save_project_files(storyboard: dict, project_dir: Path) -> tuple[Path, Path]:

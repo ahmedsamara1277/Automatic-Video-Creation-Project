@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import media, render, research, script_gen, voice
+from . import media, news, reference, render, research, script_gen, voice
 
 RATIOS = {
     "16:9": (1920, 1080),
@@ -28,30 +28,64 @@ def _slug(topic: str) -> str:
 def create_video(topic: str, source_urls: list[str] | None = None,
                  instructions: str = "", duration_min: int = 3, ratio: str = "16:9",
                  output_root: Path | None = None, voice_name: str = "en-US-ChristopherNeural",
-                 fps: int = 30, media_only: bool = False,
+                 fps: int = 30, media_only: bool = False, mode: str = "documentary",
                  music_path: Path | None = None, progress=None) -> Path:
-    """تنفيذ خط الإنتاج كاملاً وإرجاع مسار ملف الفيديو النهائي (المشروع عبر create_video.last_project)."""
+    """تنفيذ خط الإنتاج كاملاً وإرجاع مسار ملف الفيديو النهائي.
+
+mode: "documentary" (شخصيات ومواضيع تاريخية) | "news" (خبر عاجل سريع)
+      | "reference" (إعادة إنتاج احترافية لموضوع فيديو مرجعي — أول رابط في source_urls).
+كل المصادر مجانية بالكامل: ويكيبيديا، Google News RSS، ويكيميديا، Openverse،
+أرشيف الإنترنت، edge-tts، و yt-dlp (اختياري للوضع المرجعي).
+"""
     report = progress or (lambda msg: None)
     out_w, out_h = RATIOS.get(ratio, RATIOS["16:9"])
+    articles: list[dict] = []
+    storyboard: dict | None = None
 
     project_dir = (output_root or Path.cwd()) / f"{_slug(topic)}_{time.strftime('%Y%m%d_%H%M%S')}"
     project_dir.mkdir(parents=True, exist_ok=True)
     report(f"📁 مجلد المشروع: {project_dir}")
 
-    # 1) المعلومات الموثقة
-    report("📚 جاري جمع المعلومات الموثقة عن الموضوع...")
-    doc = research.research_topic(topic, source_urls)
-    if doc:
-        report(f"✅ المصدر الموثق: {doc.get('title', topic)}")
+    # 1) المادة المصدرية حسب النمط (وثائقي / خبر / مرجعي) — كل المصادر مجانية
+    if mode == "news":
+        report("📰 جاري جمع أحدث الأخبار عن الموضوع (Google News RSS)...")
+        articles = news.fetch_news(topic)
+        if articles:
+            report(f"✅ عُثر على {len(articles)} خبراً حديثاً")
+            brief = news.build_news_brief(topic, articles)
+            storyboard = script_gen.build_news_storyboard(topic, brief, articles, duration_min)
+        else:
+            report("⚠️ لا توجد نتائج إخبارية — التحويل إلى البحث الموثق المعتاد.")
+            mode = "documentary"
+
+    if mode == "reference":
+        ref_url = (source_urls or [""])[0]
+        report("🎥 جاري استخراج مادة الفيديو المرجعي (yt-dlp مجاني)...")
+        ref_text = reference.extract_reference(ref_url, project_dir)
+        if ref_text.strip():
+            report("✅ تم استخراج نص الفيديو المرجعي وترجمته")
+            storyboard = script_gen.build_reference_storyboard(topic, ref_text, instructions, duration_min)
+        else:
+            report("⚠️ تعذر الاستخراج (ثبّت yt-dlp أو استخدم توجيهات نصية) — التحويل إلى البحث الموثق.")
+            mode = "documentary"
+
+    doc = None
+    if mode == "documentary":
+        report("📚 جاري جمع المعلومات الموثقة عن الموضوع...")
+        doc = research.research_topic(topic, source_urls)
+        if doc:
+            report(f"✅ المصدر الموثق: {doc.get('title', topic)}")
 
     # 2) السكريبت والمخطط (إعادة استخدام إن وُجد سكريبت معدّل يدوياً)
     script_path = project_dir / "final script.txt"
-    if script_path.exists() and script_path.stat().st_size > 100:
+    has_existing_script = script_path.exists() and script_path.stat().st_size > 100
+    if has_existing_script:
         report("📝 تم العثور على سكريبت موجود — سيتم استخدامه كما هو (عدّله إن أردت ثم أعد التشغيل).")
         storyboard = script_gen.build_storyboard(topic, doc, duration_min, instructions)
-    else:
+    elif storyboard is None:
         report("📝 جاري بناء السكريبت والمخطط الزمني...")
         storyboard = script_gen.build_storyboard(topic, doc, duration_min, instructions)
+    if not has_existing_script:
         script_gen.save_project_files(storyboard, project_dir)
         report(f"✅ السكريبت جاهز: {len(storyboard['scenes'])} مشاهد (~{storyboard['target_duration_sec'] // 60} دقيقة)")
 
@@ -61,6 +95,10 @@ def create_video(topic: str, source_urls: list[str] | None = None,
     files = media.collect_for_scenes(storyboard, media_dir, per_scene=6,
                                      video_ratio=0.15,
                                      progress=lambda m: report(f"   🖼️ {m}"))
+    if mode == "news" and articles:
+        news_imgs = news.collect_article_images(articles, media_dir)
+        files = news_imgs + files
+        report(f"   📰 أُضيفت {len(news_imgs)} صورة من المقالات الإخبارية (راجع Media/ATTRIBUTION.txt)")
     report(f"✅ تم تنزيل {len(files)} أصلاً بصرياً في مجلد Media")
     if media_only:
         return project_dir

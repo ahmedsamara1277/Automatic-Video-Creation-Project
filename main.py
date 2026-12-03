@@ -36,6 +36,7 @@ class App:
         self.duration = tk.StringVar(value="3")
         self.ratio = tk.StringVar(value="16:9")
         self.voice = tk.StringVar(value=VOICES[0])
+        self.mode = tk.StringVar(value="وثائقي (شخصيات ومواضيع)")
         self.output = tk.StringVar(value=str(ROOT / "projects"))
         self.status = tk.StringVar(value="جاهز — اكتب الموضوع ثم اضغط إنتاج الفيديو")
         self._build()
@@ -51,7 +52,16 @@ class App:
         ttk.Label(frame, text="موضوع الفيديو (مثال: السفينة تيتانيك)").pack(anchor="e")
         ttk.Entry(frame, textvariable=self.topic, justify="right", font=("Arial", 14)).pack(fill="x", pady=(4, 10))
 
-        ttk.Label(frame, text="روابط مصادر إضافية (اختياري — رابط في كل سطر)").pack(anchor="e")
+        mode_row = ttk.Frame(frame)
+        mode_row.pack(fill="x", pady=(0, 8))
+        ttk.Label(mode_row, text="نوع الفيديو").pack(side="right", padx=6)
+        ttk.Combobox(mode_row, textvariable=self.mode, width=34, state="readonly", values=[
+            "وثائقي (شخصيات ومواضيع)",
+            "خبر عاجل (أحدث الأخبار)",
+            "إعادة إنتاج (فيديو مرجعي)",
+        ]).pack(side="right")
+
+        ttk.Label(frame, text="روابط مصادر إضافية — في وضع الخبر: مصادر يدوية، وفي وضع إعادة الإنتاج: رابط الفيديو المرجعي في السطر الأول").pack(anchor="e")
         self.urls = tk.Text(frame, height=4, wrap="word", font=("Arial", 11))
         self.urls.pack(fill="x", pady=(4, 10))
 
@@ -112,6 +122,12 @@ class App:
             return
         urls = [x.strip() for x in self.urls.get("1.0", "end").splitlines() if x.strip()]
         inst = self.instructions.get("1.0", "end").strip()
+        mode_map = {
+            "وثائقي (شخصيات ومواضيع)": "documentary",
+            "خبر عاجل (أحدث الأخبار)": "news",
+            "إعادة إنتاج (فيديو مرجعي)": "reference",
+        }
+        mode = mode_map.get(self.mode.get(), "documentary")
 
         self.go.config(state="disabled")
         self.go_media.config(state="disabled")
@@ -132,6 +148,7 @@ class App:
                     output_root=Path(self.output.get()),
                     voice_name=self.voice.get(),
                     media_only=media_only,
+                    mode=mode,
                     progress=report,
                 )
                 self.root.after(0, lambda r=result: self.done(r, media_only))
