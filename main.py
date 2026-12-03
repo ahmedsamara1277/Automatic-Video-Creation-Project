@@ -91,6 +91,7 @@ class App:
         self.go_media = ttk.Button(btns, text="🖼️ جمع الوسائط فقط", command=lambda: self.start(media_only=True))
         self.go_media.pack(side="right", fill="x", expand=True, ipady=8)
         ttk.Button(btns, text="✂️ تعديل فيديو جاهز", command=self.open_editor).pack(side="right", fill="x", expand=True, ipady=8, padx=(8, 0))
+        ttk.Button(btns, text="🧩 تركيب من ملفاتي", command=self.open_composer).pack(side="right", fill="x", expand=True, ipady=8)
 
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
         self.progress.pack(fill="x", pady=(0, 8))
@@ -110,6 +111,9 @@ class App:
 
     def open_editor(self):
         EditorWindow(self.root)
+
+    def open_composer(self):
+        ComposeWindow(self.root, self.output.get())
 
     def log_line(self, msg: str):
         self.log.config(state="normal")
@@ -235,6 +239,14 @@ class EditorWindow:
         ttk.Entry(srow, textvariable=self.srt_path).pack(side="right", fill="x", expand=True)
         ttk.Button(srow, text="اختيار", command=self.pick_srt).pack(side="left", padx=4)
 
+        ttk.Label(frame, text="سرعة توليد الترجمة التلقائية (عند عدم وجود ملف SRT جاهز)").pack(anchor="e")
+        self.caption_speed = tk.StringVar(value="متوازن (base)")
+        ttk.Combobox(frame, textvariable=self.caption_speed, state="readonly", values=[
+            "سريع جداً (tiny)",
+            "متوازن (base)",
+            "دقيق (small)",
+        ]).pack(fill="x", pady=(2, 8))
+
         ttk.Label(frame, text="مسار الاستبدال (ملف فيديو أو مجلد صور/مقاطع — للاستبدال والإلحاق)").pack(anchor="e")
         prow = ttk.Frame(frame)
         prow.pack(fill="x", pady=(2, 8))
@@ -299,8 +311,10 @@ class EditorWindow:
                         if srt is not None:
                             self.win.after(0, lambda: self.status.set("تم استخراج الترجمة المدمجة من الفيديو"))
                     if srt is None:
+                        speed_map = {"سريع جداً (tiny)": "tiny", "متوازن (base)": "base", "دقيق (small)": "small"}
                         srt = self.edits.auto_generate_srt(
                             video, tmp_dir / "auto.srt", ffmpeg,
+                            model_size=speed_map.get(self.caption_speed.get(), "base"),
                             progress=lambda m: self.win.after(0, lambda msg=m: self.status.set(msg)),
                         )
                         self.win.after(0, lambda: self.status.set("تم توليد الترجمة تلقائياً من صوت الفيديو"))
@@ -331,6 +345,149 @@ class EditorWindow:
 
     def fail(self, msg):
         self.run_btn.config(state="normal")
+        self.status.set("تعذّر التنفيذ: " + msg)
+        messagebox.showerror("خطأ", msg)
+
+
+
+class ComposeWindow:
+    """نافذة "تركيب من ملفاتي": أنشئ فيديو من أي مزيج تملكه:
+    سكريبت فقط / سكريبت + ملف صوتي / صور ومقاطع / كل ما سبق — والحقل الفارغ يُولَّد تلقائياً."""
+
+    def __init__(self, master: tk.Tk, default_output: str):
+        from app.pipeline import RATIOS
+
+        self.win = tk.Toplevel(master)
+        self.win.title("تركيب من ملفاتي | Compose from My Files")
+        self.win.geometry("760x680")
+        self.win.grab_set()
+
+        frame = ttk.Frame(self.win, padding=14)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text="عنوان الفيديو (اسم المشروع — يستخدم أيضاً كلماته المفتاحية عند جمع وسائط لك)",
+                  wraplength=700, justify="right").pack(anchor="e")
+        self.topic = tk.StringVar()
+        ttk.Entry(frame, textvariable=self.topic, justify="right", font=("Arial", 13)).pack(fill="x", pady=(4, 10))
+
+        ttk.Label(frame, text="السكريبت (اختياري — فارغ = يُولَّد تلقائياً من العنوان، أو حمّل ملفاً نصياً)").pack(anchor="e")
+        srow = ttk.Frame(frame)
+        srow.pack(fill="x", pady=(2, 4))
+        ttk.Button(srow, text="📂 تحميل من ملف", command=self.load_script_file).pack(side="left")
+        self.script_box = tk.Text(frame, height=8, wrap="word", font=("Arial", 11))
+        self.script_box.pack(fill="both", pady=(2, 10))
+
+        ttk.Label(frame, text="ملف صوتي جاهز (اختياري — فارغ = توليد صوت تلقائي؛ الترجمة تُستخرج من الصوت تلقائياً)").pack(anchor="e")
+        arow = ttk.Frame(frame)
+        arow.pack(fill="x", pady=(2, 8))
+        self.audio_path = tk.StringVar()
+        ttk.Entry(arow, textvariable=self.audio_path).pack(side="right", fill="x", expand=True)
+        ttk.Button(arow, text="اختيار", command=self.pick_audio).pack(side="left", padx=4)
+
+        ttk.Label(frame, text="مجلد صور/مقاطع تملكها (اختياري — فارغ = تنزيل وسائط تلقائياً)").pack(anchor="e")
+        mrow = ttk.Frame(frame)
+        mrow.pack(fill="x", pady=(2, 8))
+        self.media_path = tk.StringVar()
+        ttk.Entry(mrow, textvariable=self.media_path).pack(side="right", fill="x", expand=True)
+        ttk.Button(mrow, text="اختيار", command=self.pick_media).pack(side="left", padx=4)
+
+        opts = ttk.Frame(frame)
+        opts.pack(fill="x", pady=4)
+        self.ratio = tk.StringVar(value="16:9")
+        self.voice = tk.StringVar(value=VOICES[0])
+        ttk.Label(opts, text="الأبعاد").pack(side="right", padx=6)
+        ttk.Combobox(opts, textvariable=self.ratio, values=list(RATIOS.keys()), width=7, state="readonly").pack(side="right")
+        ttk.Label(opts, text="الصوت (إن لم ترفع ملفاً)").pack(side="right", padx=6)
+        ttk.Combobox(opts, textvariable=self.voice, values=VOICES, width=24, state="readonly").pack(side="right")
+
+        ttk.Label(frame, text="مجلد حفظ المشاريع").pack(anchor="e", pady=(8, 2))
+        prow = ttk.Frame(frame)
+        prow.pack(fill="x")
+        self.output = tk.StringVar(value=default_output)
+        ttk.Entry(prow, textvariable=self.output).pack(side="right", fill="x", expand=True)
+        ttk.Button(prow, text="اختيار", command=self.pick_output).pack(side="left", padx=5)
+
+        self.go_btn = ttk.Button(frame, text="🎬 تركيب الفيديو", command=self.run)
+        self.go_btn.pack(fill="x", ipady=8, pady=10)
+        self.status = tk.StringVar(value="املأ ما تملكه فقط واترك الباقي فارغاً — سيُولَّد تلقائياً")
+        ttk.Label(frame, textvariable=self.status, wraplength=700).pack(anchor="e")
+
+    def load_script_file(self):
+        p = filedialog.askopenfilename(filetypes=[("Text", "*.txt *.md"), ("All", "*.*")])
+        if p:
+            self.script_box.delete("1.0", "end")
+            self.script_box.insert("1.0", Path(p).read_text(encoding="utf-8", errors="ignore"))
+
+    def pick_audio(self):
+        p = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.m4a *.aac *.ogg *.flac"), ("All", "*.*")])
+        if p:
+            self.audio_path.set(p)
+
+    def pick_media(self):
+        p = filedialog.askdirectory()
+        if p:
+            self.media_path.set(p)
+
+    def pick_output(self):
+        p = filedialog.askdirectory()
+        if p:
+            self.output.set(p)
+
+    def run(self):
+        from app.pipeline import create_video
+
+        topic = self.topic.get().strip()
+        if not topic:
+            messagebox.showwarning("تنبيه", "اكتب عنوان الفيديو أولاً.")
+            return
+        script_text = self.script_box.get("1.0", "end").strip() or None
+        audio = Path(self.audio_path.get().strip()) if self.audio_path.get().strip() else None
+        media_dir = Path(self.media_path.get().strip()) if self.media_path.get().strip() else None
+        if audio is not None and not audio.is_file():
+            messagebox.showwarning("تنبيه", "الملف الصوتي غير موجود.")
+            return
+        if media_dir is not None and not media_dir.is_dir():
+            messagebox.showwarning("تنبيه", "مجلد الوسائط غير موجود.")
+            return
+        if script_text is None and audio is None and media_dir is None:
+            if not messagebox.askyesno(
+                    "تأكيد",
+                    "لم ترفع أي ملفات — سيتم توليد كل شيء تلقائياً من العنوان. متابعة؟"):
+                return
+
+        self.go_btn.config(state="disabled")
+        self.status.set("جارٍ التركيب... قد يستغرق عدة دقائق.")
+
+        def report(msg: str):
+            self.win.after(0, lambda m=msg: self.status.set(m))
+
+        def worker():
+            try:
+                result = create_video(
+                    topic=topic,
+                    duration_min=3,
+                    ratio=self.ratio.get(),
+                    output_root=Path(self.output.get()),
+                    voice_name=self.voice.get(),
+                    script_text=script_text,
+                    audio_path=audio,
+                    media_dir_src=media_dir,
+                    progress=report,
+                )
+                self.win.after(0, lambda r=result: self.done(r))
+            except Exception as e:
+                self.win.after(0, lambda err=str(e): self.fail(err))
+
+        import threading
+        threading.Thread(target=worker, daemon=True).start()
+
+    def done(self, result):
+        self.go_btn.config(state="normal")
+        self.status.set(f"اكتمل: {result}")
+        messagebox.showinfo("اكتمل", f"تم إنتاج الفيديو:\n{result}")
+
+    def fail(self, msg):
+        self.go_btn.config(state="normal")
         self.status.set("تعذّر التنفيذ: " + msg)
         messagebox.showerror("خطأ", msg)
 

@@ -237,7 +237,7 @@ def auto_generate_srt(video: Path, out_srt: Path, ffmpeg: str,
     if progress:
         progress("جاري تفريغ صوت الفيديو نصياً (قد يستغرق بضع دقائق)...")
     samples = _wav_to_float32(audio)
-    segments, _info = model.transcribe(samples, vad_filter=True)
+    segments, _info = model.transcribe(samples, vad_filter=True, beam_size=1)
 
     out_srt.parent.mkdir(parents=True, exist_ok=True)
     lines = []
