@@ -290,14 +290,40 @@ def burn_subtitles(video: Path, srt_path: Path, out_path: Path, ffmpeg: str,
         raise EditError(f"ملف الترجمة غير موجود: {srt_path}")
     ass_size = max(8, round(288 * size_scale))
     margin_v = max(6, round(288 * 0.045))
-    style = (f"FontName=Arial,FontSize={ass_size},PrimaryColour={colour},"
-             "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,"
-             f"Alignment=2,MarginV={margin_v}")
     work_dir = Path(tempfile.mkdtemp(prefix="srt_"))
     safe_srt = work_dir / "subs.srt"
     shutil.copy(srt_path, safe_srt)
-    run_ffmpeg(ffmpeg, ["-i", str(video), "-vf",
-                        f"subtitles=subs.srt:force_style='{style}'", "-c:v", "libx264",
+
+    # SRT -> ASS then write the chosen style directly into the file.
+    # force_style quoting is unreliable across ffmpeg builds, which silently
+    # falls back to the default white style; a patched ASS file cannot fail.
+    ass_file = work_dir / "subs.ass"
+    run_ffmpeg(ffmpeg, ["-i", "subs.srt", "-f", "ass", "subs.ass"], cwd=work_dir)
+    lines = ass_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    if not any(ln.startswith("PlayResY:") for ln in lines):
+        for i, ln in enumerate(lines):
+            if ln.startswith("ScriptType:"):
+                lines.insert(i + 1, "PlayResX: 384\nPlayResY: 288\nScaledBorderAndShadow: yes")
+                break
+    style_line = (f"Style: Default,Arial,{ass_size},{colour},&H00FFFFFF,"
+                  "&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,3,1,2,10,10,"
+                  f"{margin_v},1")
+    replaced = False
+    for i, ln in enumerate(lines):
+        if ln.startswith("Style:"):
+            lines[i] = style_line
+            replaced = True
+            break
+    if replaced:
+        ass_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        subs_arg = "subtitles=subs.ass"
+    else:
+        style = (f"FontName=Arial,FontSize={ass_size},PrimaryColour={colour},"
+                 "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,"
+                 f"Alignment=2,MarginV={margin_v}")
+        subs_arg = f"subtitles=subs.srt:force_style='{style}'"
+
+    run_ffmpeg(ffmpeg, ["-i", str(video), "-vf", subs_arg, "-c:v", "libx264",
                         "-preset", "veryfast", "-crf", "20", "-c:a", "copy",
                         str(out_path)], cwd=work_dir)
     return out_path
