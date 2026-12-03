@@ -268,16 +268,31 @@ def extract_embedded_subs(video: Path, out_srt: Path, ffprobe: str, ffmpeg: str)
         return None
 
 
+# نسبة ارتفاع خط الترجمة من ارتفاع الفيديو (مقياس ASS الداخلي 288 سطراً)
+SUB_SIZE_SCALES = {"صغير": 0.035, "متوسط": 0.05, "كبير": 0.065, "كبير جداً": 0.08}
+# ألوان بصيغة ASS (&H00BBGGRR)
+SUB_COLOURS = {
+    "أبيض": "&H00FFFFFF",
+    "أصفر": "&H0000E5FF",
+    "سماوي": "&H00FFFF00",
+}
+
+
 def burn_subtitles(video: Path, srt_path: Path, out_path: Path, ffmpeg: str,
-                   font_size: int = 42) -> Path:
-    """حرق ملف ترجمة SRT على الفيديو بأسلوب واضح يدعم العربية."""
+                   ffprobe: str | None = None, size_scale: float = 0.05,
+                   colour: str = "&H00FFFFFF") -> Path:
+    """حرق ملف ترجمة SRT على الفيديو بأسلوب واضح يدعم العربية.
+    حجم الخط متناسب مع ارتفاع الفيديو (size_scale = نسبة الارتفاع، 0.05 ≈ 5%)."""
     if not srt_path.is_file():
         raise EditError(f"ملف الترجمة غير موجود: {srt_path}")
+    ass_size = max(8, round(288 * size_scale))
+    margin_v = max(6, round(288 * 0.045))
+    style = (f"FontName=Arial,FontSize={ass_size},PrimaryColour={colour},"
+             "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,"
+             f"Alignment=2,MarginV={margin_v}")
     work_dir = Path(tempfile.mkdtemp(prefix="srt_"))
     safe_srt = work_dir / "subs.srt"
     shutil.copy(srt_path, safe_srt)
-    style = (f"FontName=Arial,FontSize={font_size},PrimaryColour=&H00FFFFFF,"
-             "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=45")
     run_ffmpeg(ffmpeg, ["-i", str(video), "-vf",
                         f"subtitles=subs.srt:force_style='{style}'", "-c:v", "libx264",
                         "-preset", "veryfast", "-crf", "20", "-c:a", "copy",

@@ -247,6 +247,17 @@ class EditorWindow:
             "دقيق (small)",
         ]).pack(fill="x", pady=(2, 8))
 
+        style_row = ttk.Frame(frame)
+        style_row.pack(fill="x", pady=(2, 8))
+        ttk.Label(style_row, text="حجم الترجمة").pack(side="right", padx=6)
+        self.sub_size = tk.StringVar(value="متوسط")
+        ttk.Combobox(style_row, textvariable=self.sub_size, state="readonly",
+                     values=list(edits.SUB_SIZE_SCALES.keys()), width=12).pack(side="right")
+        ttk.Label(style_row, text="لون الترجمة").pack(side="right", padx=6)
+        self.sub_colour = tk.StringVar(value="أبيض")
+        ttk.Combobox(style_row, textvariable=self.sub_colour, state="readonly",
+                     values=list(edits.SUB_COLOURS.keys()), width=12).pack(side="right")
+
         ttk.Label(frame, text="مسار الاستبدال (ملف فيديو أو مجلد صور/مقاطع — للاستبدال والإلحاق)").pack(anchor="e")
         prow = ttk.Frame(frame)
         prow.pack(fill="x", pady=(2, 8))
@@ -318,7 +329,11 @@ class EditorWindow:
                             progress=lambda m: self.win.after(0, lambda msg=m: self.status.set(msg)),
                         )
                         self.win.after(0, lambda: self.status.set("تم توليد الترجمة تلقائياً من صوت الفيديو"))
-                    result = self.edits.burn_subtitles(video, srt, out_path, ffmpeg)
+                    result = self.edits.burn_subtitles(
+                        video, srt, out_path, ffmpeg,
+                        size_scale=self.edits.SUB_SIZE_SCALES.get(self.sub_size.get(), 0.05),
+                        colour=self.edits.SUB_COLOURS.get(self.sub_colour.get(), "&H00FFFFFF"),
+                    )
                 elif op == self.OPS[1]:
                     start = self.edits.parse_time(self.start_time.get())
                     end = self.edits.parse_time(self.end_time.get())
