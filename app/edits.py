@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 
 from .render import IMAGE_EXTS, VIDEO_EXTS, build_motion_filter, probe_media
@@ -196,6 +197,14 @@ def trim_video(video: Path, start: float, end: float, out_path: Path,
     return cut_segment(video, start, end, out_path, ffmpeg, info["width"], info["height"], info["fps"])
 
 
+def _wav_to_float32(path: Path):
+    """قراءة ملف WAV (16kHz أحادي s16) إلى مصفوفة float32 — يتجاوز PyAV تماماً."""
+    import numpy as np
+    with wave.open(str(path), "rb") as w:
+        raw = w.readframes(w.getnframes())
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def find_existing_srt(video: Path) -> Path | None:
     """البحث عن ملف ترجمة جاهز بجانب الفيديو (من مشروع سابق مثلاً)."""
     candidates = [video.with_suffix(".srt"), video.parent / (video.stem + ".srt")]
@@ -227,7 +236,8 @@ def auto_generate_srt(video: Path, out_srt: Path, ffmpeg: str,
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     if progress:
         progress("جاري تفريغ صوت الفيديو نصياً (قد يستغرق بضع دقائق)...")
-    segments, _info = model.transcribe(str(audio), vad_filter=True)
+    samples = _wav_to_float32(audio)
+    segments, _info = model.transcribe(samples, vad_filter=True)
 
     out_srt.parent.mkdir(parents=True, exist_ok=True)
     lines = []

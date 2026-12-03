@@ -125,6 +125,7 @@ create_video('AWS outage', mode='news', duration_min=2, output_root=Path('projec
 | `لا توجد أصول بصرية صالحة` | تحقق من الاتصال بالإنترنت، أو أضف صوراً يدوياً في مجلد `Media` ثم أعد التشغيل |
 | `وضع إعادة الإنتاج: تعذر الاستخراج` | ثبّت yt-dlp: `pip3 install yt-dlp`، أو الصق القصة في حقل التوجيهات |
 | `لا يوجد ملف SRT ولا ترجمة مدمجة` | لم تعد مشكلة: الأداة الآن **تولّد الترجمة تلقائياً من صوت الفيديو** (أول مرة تنزّل نموذج ~150MB). وإن كان الفيديو من مشاريع سابقة، فاختر ملف `final_render/<الموضوع>.srt` الموجود أصلاً في حقل الترجمة |
+| `open() got an unexpected keyword argument 'metadata_errors'` | تعارض قديم بين faster-whisper و PyAV — تم تجاوزه في الكود. حدّث المجلد من أحدث ZIP، أو نفّذ: `pip3 install "av<19"` |
 | التنزيل بطيء | طبيعي مع مئات الملفات — أو قلّل المدة إلى دقيقة للتجربة الأولى |
 | macOS يحجب ffmpeg | `xattr -dr com.apple.quarantine ffmpeg ffprobe` |
 
