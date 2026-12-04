@@ -1,0 +1,5 @@
+requests>=2.31
+edge-tts>=7.0
+yt-dlp>=2024.10.0
+faster-whisper>=1.0
+av>=11,<19
